@@ -1,0 +1,16 @@
+{
+  "gitlab_url": "https://gitlab.com",
+  "repos": [
+    "<repo1-url-after-domain>",
+    "<repo2-url-after-domain>"
+  ],
+  "skip_own_mrs": true,
+  "review_actions": ["assigned", "review_requested", "directly_addressed", "mentioned"],
+  "claude_cmd": "claude",
+  "claude_args": [
+    "--allowedTools",
+    "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+  ],
+  "claude_timeout_seconds": 600,
+  "dry_run": false
+}

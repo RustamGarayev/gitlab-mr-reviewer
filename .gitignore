@@ -1,0 +1,19 @@
+# secrets & local config
+.env
+config.json
+review_prompt.md
+gitlab-mr-reviewer.plist
+
+# internal working notes (local only)
+.claude/tasks/
+
+# runtime data
+clones/
+state/
+logs/
+.idea/
+
+# python
+__pycache__/
+*.pyc
+.DS_Store

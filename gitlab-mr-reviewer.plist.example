@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd template. Fill in the absolute paths, then install:
+
+    cp gitlab-mr-reviewer.plist.example ~/Library/LaunchAgents/gitlab-mr-reviewer.plist
+    # edit the paths in the installed copy (python3 + the script dir), then:
+    launchctl load ~/Library/LaunchAgents/gitlab-mr-reviewer.plist
+
+  Replace /ABSOLUTE/PATH/TO/gitlab-mr-reviewer with the real checkout directory,
+  and confirm the python3 path.
+
+  Schedule: StartInterval is in SECONDS. Default 1800 = every 30 minutes.
+  Change it to taste (e.g. 900 = 15 min, 3600 = hourly), then reload the job:
+    launchctl unload ~/Library/LaunchAgents/gitlab-mr-reviewer.plist
+    launchctl load   ~/Library/LaunchAgents/gitlab-mr-reviewer.plist
+
+  Your Mac must be awake for a pass to fire. Reads GITLAB_TOKEN from the .env file
+  in the script dir (no secrets here).
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>gitlab-mr-reviewer</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/ABSOLUTE/PATH/TO/gitlab-mr-reviewer/mr_reviewer.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/ABSOLUTE/PATH/TO/gitlab-mr-reviewer</string>
+
+    <!-- Ensure `claude` and `git` are found by launchd's minimal PATH -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+
+    <!-- Run every 30 minutes. StartInterval is in seconds; see header to change. -->
+    <key>StartInterval</key>
+    <integer>1800</integer>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/ABSOLUTE/PATH/TO/gitlab-mr-reviewer/logs/reviewer.log</string>
+    <key>StandardErrorPath</key>
+    <string>/ABSOLUTE/PATH/TO/gitlab-mr-reviewer/logs/reviewer.err.log</string>
+</dict>
+</plist>
