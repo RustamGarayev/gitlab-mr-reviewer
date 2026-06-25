@@ -88,7 +88,7 @@ To change how often it runs, edit `StartInterval` (seconds) in the plist (defaul
 
 ## Tradeoffs of "fully local"
 
-- **Latency** = the 5-min poll interval. Fine for reviews.
+- **Latency** = the 30-min poll interval (configurable via `StartInterval`). Fine for reviews.
 - **Your Mac must be awake** — asleep means no reviews until it wakes. To make it
   laptop-independent later, drop this same script onto a $5 VPS or cron host
   unchanged; only the scheduler moves.
