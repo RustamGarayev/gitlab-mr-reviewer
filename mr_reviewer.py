@@ -229,19 +229,26 @@ def checkout_mr(repo_dir: Path, iid: int, target_branch: str) -> None:
 # --------------------------------------------------------------------------- #
 # Claude Code (headless review)
 # --------------------------------------------------------------------------- #
-def build_prompt(mr: dict, rubric: str) -> str:
+def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") -> str:
     target = mr["target_branch"]
-    return (
+    parts = [
         f"You are reviewing GitLab merge request !{mr['iid']}: {mr['title']!r}.\n"
         f"The MR changes are on the current git branch versus the target branch "
         f"`origin/{target}`.\n\n"
         f"First run `git diff origin/{target}...HEAD` to see exactly what changed, "
         f"then explore the surrounding code as needed to understand impact.\n\n"
+    ]
+    if knowledge:
+        parts.append(knowledge)
+    parts.append(
         f"Produce a focused code review following the rubric below. "
         f"Output ONLY the review as GitLab-flavored markdown — it will be posted "
         f"verbatim as an MR comment. Do not include a preamble like 'Here is the review'.\n\n"
         f"--- REVIEW RUBRIC ---\n{rubric}\n"
     )
+    if overlay:
+        parts.append(f"\n--- REPO-SPECIFIC GUIDANCE ---\n{overlay}\n")
+    return "".join(parts)
 
 
 def run_claude_review(repo_dir: Path, prompt: str, config: dict) -> str:

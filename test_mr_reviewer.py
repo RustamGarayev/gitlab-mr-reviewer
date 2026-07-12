@@ -65,5 +65,31 @@ class TestLoadOverlay(unittest.TestCase):
         self.assertEqual(mr_reviewer.load_overlay({}), "")
 
 
+class TestBuildPrompt(unittest.TestCase):
+    MR = {"iid": 7, "title": "Add thing", "target_branch": "develop"}
+
+    def test_core_sections_present(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY")
+        self.assertIn("merge request !7", p)
+        self.assertIn("git diff origin/develop...HEAD", p)
+        self.assertIn("--- REVIEW RUBRIC ---", p)
+        self.assertIn("RUBRIC_BODY", p)
+
+    def test_empty_knowledge_and_overlay_omit_sections(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY")
+        self.assertNotIn("REPO-SPECIFIC GUIDANCE", p)
+        self.assertNotIn("BEFORE reviewing", p)
+
+    def test_knowledge_precedes_rubric(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY", knowledge="KNOW_BLOCK\n")
+        self.assertIn("KNOW_BLOCK", p)
+        self.assertLess(p.index("KNOW_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
+
+    def test_overlay_follows_rubric(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY", overlay="OVER_BLOCK")
+        self.assertIn("--- REPO-SPECIFIC GUIDANCE ---", p)
+        self.assertGreater(p.index("OVER_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
+
+
 if __name__ == "__main__":
     unittest.main()
