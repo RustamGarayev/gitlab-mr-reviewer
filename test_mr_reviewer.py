@@ -38,5 +38,32 @@ class TestDetectRepoKnowledge(unittest.TestCase):
         self.assertIn(".agents/wiki/index.md", out)
 
 
+class TestLoadOverlay(unittest.TestCase):
+    def setUp(self):
+        self._orig = mr_reviewer.REVIEW_PROMPTS_DIR
+        self.tmp = Path(tempfile.mkdtemp())
+        mr_reviewer.REVIEW_PROMPTS_DIR = self.tmp
+
+    def tearDown(self):
+        mr_reviewer.REVIEW_PROMPTS_DIR = self._orig
+
+    def test_missing_returns_empty(self):
+        proj = {"path_with_namespace": "grp/sub/repo-a"}
+        self.assertEqual(mr_reviewer.load_overlay(proj), "")
+
+    def test_present_returns_content(self):
+        (self.tmp / "repo-a.md").write_text("focus on X")
+        proj = {"path_with_namespace": "grp/sub/repo-a"}
+        self.assertEqual(mr_reviewer.load_overlay(proj), "focus on X")
+
+    def test_keys_on_last_path_segment(self):
+        (self.tmp / "repo-a.md").write_text("hit")
+        proj = {"path_with_namespace": "other-group/repo-a"}
+        self.assertEqual(mr_reviewer.load_overlay(proj), "hit")
+
+    def test_missing_path_returns_empty(self):
+        self.assertEqual(mr_reviewer.load_overlay({}), "")
+
+
 if __name__ == "__main__":
     unittest.main()

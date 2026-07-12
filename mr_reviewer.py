@@ -35,6 +35,7 @@ CONFIG_PATH = SCRIPT_DIR / "config.json"
 CONFIG_EXAMPLE_PATH = SCRIPT_DIR / "config.example.json"
 PROMPT_PATH = SCRIPT_DIR / "review_prompt.md"
 PROMPT_EXAMPLE_PATH = SCRIPT_DIR / "review_prompt.example.md"
+REVIEW_PROMPTS_DIR = SCRIPT_DIR / "review_prompts"
 STATE_PATH = SCRIPT_DIR / "state" / "reviewed.json"
 CLONES_DIR = SCRIPT_DIR / "clones"
 
@@ -94,6 +95,18 @@ def detect_repo_knowledge(repo_dir: Path) -> str:
         + "\n".join(lines)
         + "\nGround your findings in that knowledge.\n\n"
     )
+
+
+def load_overlay(project: dict) -> str:
+    """Optional per-repo guidance appended to the base rubric ('' if none)."""
+    name = project.get("path_with_namespace", "").split("/")[-1]
+    if not name:
+        return ""
+    path = REVIEW_PROMPTS_DIR / f"{name}.md"
+    if path.exists():
+        log(f"    repo overlay: review_prompts/{name}.md")
+        return path.read_text()
+    return ""
 
 
 def require_token() -> str:
