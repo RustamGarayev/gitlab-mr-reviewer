@@ -316,7 +316,11 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
     checkout_mr(repo_dir, iid, mr["target_branch"])
 
     rubric = load_rubric()
-    prompt = build_prompt(mr, rubric)
+    knowledge = detect_repo_knowledge(repo_dir)
+    overlay = load_overlay(project)
+    if knowledge:
+        log("    repo knowledge: consulting in-repo CLAUDE.md / .agents/wiki")
+    prompt = build_prompt(mr, rubric, knowledge, overlay)
     log(f"    running claude review (timeout {config.get('claude_timeout_seconds', 600)}s)...")
     review = run_claude_review(repo_dir, prompt, config)
 
