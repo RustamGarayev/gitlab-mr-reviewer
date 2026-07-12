@@ -76,6 +76,26 @@ def load_rubric() -> str:
     return path.read_text()
 
 
+def detect_repo_knowledge(repo_dir: Path) -> str:
+    """Point Claude at the repo's own docs when they exist (else '')."""
+    lines = []
+    if (repo_dir / "CLAUDE.md").exists():
+        lines.append("- Read `./CLAUDE.md` for build, test, and architecture guidance.")
+    if (repo_dir / ".agents" / "wiki" / "index.md").exists():
+        lines.append(
+            "- Open `.agents/wiki/index.md` and drill into pages relevant to the "
+            "diff (deprecations, gotchas, domain rules). If the diff touches "
+            "anything the wiki flags as deprecated or constrained, call it out."
+        )
+    if not lines:
+        return ""
+    return (
+        "This repository documents its own conventions. BEFORE reviewing:\n"
+        + "\n".join(lines)
+        + "\nGround your findings in that knowledge.\n\n"
+    )
+
+
 def require_token() -> str:
     token = os.environ.get("GITLAB_TOKEN", "").strip()
     if not token:
