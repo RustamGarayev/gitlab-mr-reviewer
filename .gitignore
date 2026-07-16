@@ -2,6 +2,7 @@
 .env
 config.json
 review_prompt.md
+review_prompts/
 gitlab-mr-reviewer.plist
 
 # internal working notes (local only)

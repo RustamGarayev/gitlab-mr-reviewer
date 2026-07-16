@@ -11,10 +11,15 @@ launchd (every 30 min)  →  mr_reviewer.py
    1. GET /todos?state=pending&type=MergeRequest      (one call covers assigned + mentioned)
    2. filter to your allowlisted repos + actions
    3. skip MRs already reviewed at the current head SHA (state/reviewed.json)
-   4. for each new MR:
+   4. for each new-or-updated MR:
         clone/fetch the branch  →  run `claude -p` with review_prompt.md
-        →  POST review as an MR comment  →  mark todo done
+        →  POST review as an MR comment  →  record the reviewed head SHA
 ```
+
+The todo stays **pending** until the MR merges/closes — GitLab doesn't raise a new
+todo on a plain push, so keeping it lets the next poll **re-review after the author
+pushes fixes** (the head SHA changed). Merged/closed MRs (and your own) get their
+todo marked done so they stop being polled.
 
 Why Todos? GitLab creates a pending **todo** whenever you're assigned, have a
 review requested, are @-mentioned, or directly addressed in a discussion. Polling
@@ -62,16 +67,24 @@ that one endpoint captures *both* of your triggers without a webhook server.
 
 ## Customising the review
 
-Everything about *how* it reviews lives in **`review_prompt.md`** — copy it from
-`review_prompt.example.md`, edit, and the next run picks it up (it's gitignored,
-so your taste stays local; the agent falls back to the example if it's absent).
-The example is a generic senior-engineer rubric — tailor it to your stack.
+**Base rubric** — everything about *how* it reviews lives in **`review_prompt.md`**
+(copy from `review_prompt.example.md`; gitignored so your taste stays local; the
+agent falls back to the example if absent). It defines the severity taxonomy
+(Blocker / High / Medium / Minor) and requires every blocker and high-severity
+issue to be listed.
 
-To restrict which actions trigger a review, edit `review_actions` in `config.json`
-(e.g. drop `"mentioned"` if you only want explicit assignments).
+**Per-repo overlays** — drop a `review_prompts/<repo-name>.md` file (last segment
+of the repo path, e.g. `review_prompts/orders-api.md`) to append guidance for one
+repo only. See `review_prompt.overlay.example.md`. `review_prompts/` is gitignored.
 
-To change how often it runs, edit `StartInterval` (seconds) in the plist (default
-`1800` = 30 min) and reload the launchd job.
+**In-repo knowledge (automatic)** — because the review runs inside the cloned
+repo, the agent auto-loads that repo's root `CLAUDE.md`, and if the repo has an
+`.agents/wiki/index.md` it's told to consult it (deprecations, gotchas, domain
+rules). No config needed.
+
+To restrict which actions trigger a review, edit `review_actions` in `config.json`.
+
+To change how often it runs, edit `StartInterval` (seconds) in the plist.
 
 ## Files
 
@@ -79,6 +92,7 @@ To change how often it runs, edit `StartInterval` (seconds) in the plist (defaul
 |---|---|
 | `mr_reviewer.py` | The agent (stdlib only, one pass per run) |
 | `review_prompt.example.md` | Review rubric template — copy to `review_prompt.md` (gitignored) |
+| `review_prompt.overlay.example.md` | Per-repo overlay template — copy to `review_prompts/<repo>.md` (gitignored) |
 | `config.json` | Repo allowlist + behaviour (gitignored) |
 | `.env` | `GITLAB_TOKEN` (gitignored) |
 | `gitlab-mr-reviewer.plist.example` | launchd schedule template (copy to `~/Library/LaunchAgents/`) |

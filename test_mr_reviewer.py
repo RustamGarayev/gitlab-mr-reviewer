@@ -1,0 +1,176 @@
+"""Unit tests for the pure prompt-assembly helpers (stdlib unittest, no deps)."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import mr_reviewer
+
+
+class TestDetectRepoKnowledge(unittest.TestCase):
+    def _mk(self, files: dict) -> Path:
+        d = Path(tempfile.mkdtemp())
+        for rel, content in files.items():
+            p = d / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        return d
+
+    def test_neither_returns_empty(self):
+        self.assertEqual(mr_reviewer.detect_repo_knowledge(self._mk({})), "")
+
+    def test_claude_md_only(self):
+        out = mr_reviewer.detect_repo_knowledge(self._mk({"CLAUDE.md": "x"}))
+        self.assertIn("./CLAUDE.md", out)
+        self.assertNotIn(".agents/wiki", out)
+
+    def test_wiki_only(self):
+        out = mr_reviewer.detect_repo_knowledge(
+            self._mk({".agents/wiki/index.md": "x"})
+        )
+        self.assertIn(".agents/wiki/index.md", out)
+        self.assertNotIn("./CLAUDE.md", out)
+
+    def test_both_present(self):
+        out = mr_reviewer.detect_repo_knowledge(
+            self._mk({"CLAUDE.md": "x", ".agents/wiki/index.md": "x"})
+        )
+        self.assertIn("./CLAUDE.md", out)
+        self.assertIn(".agents/wiki/index.md", out)
+
+
+class TestLoadOverlay(unittest.TestCase):
+    def setUp(self):
+        self._orig = mr_reviewer.REVIEW_PROMPTS_DIR
+        self.tmp = Path(tempfile.mkdtemp())
+        mr_reviewer.REVIEW_PROMPTS_DIR = self.tmp
+
+    def tearDown(self):
+        mr_reviewer.REVIEW_PROMPTS_DIR = self._orig
+
+    def test_missing_returns_empty(self):
+        proj = {"path_with_namespace": "grp/sub/repo-a"}
+        self.assertEqual(mr_reviewer.load_overlay(proj), "")
+
+    def test_present_returns_content(self):
+        (self.tmp / "repo-a.md").write_text("focus on X")
+        proj = {"path_with_namespace": "grp/sub/repo-a"}
+        self.assertEqual(mr_reviewer.load_overlay(proj), "focus on X")
+
+    def test_keys_on_last_path_segment(self):
+        (self.tmp / "repo-a.md").write_text("hit")
+        proj = {"path_with_namespace": "other-group/repo-a"}
+        self.assertEqual(mr_reviewer.load_overlay(proj), "hit")
+
+    def test_missing_path_returns_empty(self):
+        self.assertEqual(mr_reviewer.load_overlay({}), "")
+
+
+class TestBuildPrompt(unittest.TestCase):
+    MR = {"iid": 7, "title": "Add thing", "target_branch": "develop"}
+
+    def test_core_sections_present(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY")
+        self.assertIn("merge request !7", p)
+        self.assertIn("git diff origin/develop...HEAD", p)
+        self.assertIn("--- REVIEW RUBRIC ---", p)
+        self.assertIn("RUBRIC_BODY", p)
+
+    def test_empty_knowledge_and_overlay_omit_sections(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY")
+        self.assertNotIn("REPO-SPECIFIC GUIDANCE", p)
+        self.assertNotIn("BEFORE reviewing", p)
+
+    def test_knowledge_precedes_rubric(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY", knowledge="KNOW_BLOCK\n")
+        self.assertIn("KNOW_BLOCK", p)
+        self.assertLess(p.index("KNOW_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
+
+    def test_overlay_follows_rubric(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY", overlay="OVER_BLOCK")
+        self.assertIn("--- REPO-SPECIFIC GUIDANCE ---", p)
+        self.assertGreater(p.index("OVER_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
+
+
+class _FakeGL:
+    """Records post_note / mark_todo_done so we can assert todo lifecycle."""
+    def __init__(self, head_sha, author="someone"):
+        self.head_sha = head_sha
+        self.author = author
+        self.posted = []
+        self.marked_done = []
+
+    def merge_request(self, project_id, iid):
+        return {"iid": iid,
+                "title": "Fix a bug",
+                "target_branch": "develop",
+                "author": {"username": self.author},
+                "diff_refs": {"head_sha": self.head_sha},
+                "sha": self.head_sha}
+
+    def post_note(self, project_id, iid, body):
+        self.posted.append(body)
+
+    def mark_todo_done(self, todo_id):
+        self.marked_done.append(todo_id)
+
+
+class TestReReviewOnNewCommits(unittest.TestCase):
+    """Re-review must fire when the author pushes a new head. That requires the
+    pending todo to SURVIVE a review of an open MR — clearing it removes the only
+    signal the poll loop has, and GitLab does not re-create it on a plain push.
+    Regression guard for that exact bug."""
+
+    CONFIG = {"gitlab_url": "https://gitlab.example", "skip_own_mrs": False}
+
+    def setUp(self):
+        # Stub the heavy I/O so process_todo's review path runs without git/claude/disk.
+        self._orig = {n: getattr(mr_reviewer, n) for n in
+                      ("ensure_repo", "checkout_mr", "run_claude_review", "save_state")}
+        mr_reviewer.ensure_repo = lambda *a, **k: Path("/nonexistent-repo")
+        mr_reviewer.checkout_mr = lambda *a, **k: None
+        mr_reviewer.run_claude_review = lambda *a, **k: "REVIEW BODY"
+        mr_reviewer.save_state = lambda state: None
+
+    def tearDown(self):
+        for name, fn in self._orig.items():
+            setattr(mr_reviewer, name, fn)
+
+    def _todo(self, state="opened"):
+        return {"id": 42,
+                "project": {"id": 55, "path_with_namespace": "grp/sub/repo"},
+                "target": {"iid": 9, "state": state},
+                "action_name": "review_requested"}
+
+    def _run(self, gl, state, todo_state="opened"):
+        mr_reviewer.process_todo(self._todo(todo_state), gl, self.CONFIG,
+                                 "me", state, "tok", False)
+
+    def test_first_review_keeps_todo_pending(self):
+        gl, state = _FakeGL("sha1"), {}
+        self._run(gl, state)
+        self.assertEqual(len(gl.posted), 1)      # reviewed once
+        self.assertEqual(gl.marked_done, [])     # todo NOT cleared -> can re-fire
+        self.assertEqual(state["55:9"], "sha1")  # head recorded
+
+    def test_same_head_skips_without_clearing_todo(self):
+        gl, state = _FakeGL("sha1"), {"55:9": "sha1"}
+        self._run(gl, state)
+        self.assertEqual(gl.posted, [])          # no duplicate review
+        self.assertEqual(gl.marked_done, [])     # still pending -> keeps watching
+
+    def test_new_head_triggers_re_review(self):
+        gl, state = _FakeGL("sha2"), {"55:9": "sha1"}   # author pushed a fix
+        self._run(gl, state)
+        self.assertEqual(len(gl.posted), 1)      # re-reviewed at the new head
+        self.assertEqual(state["55:9"], "sha2")  # head advanced
+        self.assertEqual(gl.marked_done, [])
+
+    def test_merged_mr_clears_todo(self):
+        gl, state = _FakeGL("sha1"), {}
+        self._run(gl, state, todo_state="merged")
+        self.assertEqual(gl.posted, [])          # not reviewed
+        self.assertEqual(gl.marked_done, [42])   # terminal -> todo cleaned up
+
+
+if __name__ == "__main__":
+    unittest.main()

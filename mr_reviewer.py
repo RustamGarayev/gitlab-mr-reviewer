@@ -35,6 +35,7 @@ CONFIG_PATH = SCRIPT_DIR / "config.json"
 CONFIG_EXAMPLE_PATH = SCRIPT_DIR / "config.example.json"
 PROMPT_PATH = SCRIPT_DIR / "review_prompt.md"
 PROMPT_EXAMPLE_PATH = SCRIPT_DIR / "review_prompt.example.md"
+REVIEW_PROMPTS_DIR = SCRIPT_DIR / "review_prompts"
 STATE_PATH = SCRIPT_DIR / "state" / "reviewed.json"
 CLONES_DIR = SCRIPT_DIR / "clones"
 
@@ -74,6 +75,38 @@ def load_rubric() -> str:
     if path == PROMPT_EXAMPLE_PATH:
         log("WARNING: review_prompt.md not found, using review_prompt.example.md")
     return path.read_text()
+
+
+def detect_repo_knowledge(repo_dir: Path) -> str:
+    """Point Claude at the repo's own docs when they exist (else '')."""
+    lines = []
+    if (repo_dir / "CLAUDE.md").exists():
+        lines.append("- Read `./CLAUDE.md` for build, test, and architecture guidance.")
+    if (repo_dir / ".agents" / "wiki" / "index.md").exists():
+        lines.append(
+            "- Open `.agents/wiki/index.md` and drill into pages relevant to the "
+            "diff (deprecations, gotchas, domain rules). If the diff touches "
+            "anything the wiki flags as deprecated or constrained, call it out."
+        )
+    if not lines:
+        return ""
+    return (
+        "This repository documents its own conventions. BEFORE reviewing:\n"
+        + "\n".join(lines)
+        + "\nGround your findings in that knowledge.\n\n"
+    )
+
+
+def load_overlay(project: dict) -> str:
+    """Optional per-repo guidance appended to the base rubric ('' if none)."""
+    name = project.get("path_with_namespace", "").split("/")[-1]
+    if not name:
+        return ""
+    path = REVIEW_PROMPTS_DIR / f"{name}.md"
+    if path.exists():
+        log(f"    repo overlay: review_prompts/{name}.md")
+        return path.read_text()
+    return ""
 
 
 def require_token() -> str:
@@ -196,19 +229,26 @@ def checkout_mr(repo_dir: Path, iid: int, target_branch: str) -> None:
 # --------------------------------------------------------------------------- #
 # Claude Code (headless review)
 # --------------------------------------------------------------------------- #
-def build_prompt(mr: dict, rubric: str) -> str:
+def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") -> str:
     target = mr["target_branch"]
-    return (
+    parts = [
         f"You are reviewing GitLab merge request !{mr['iid']}: {mr['title']!r}.\n"
         f"The MR changes are on the current git branch versus the target branch "
         f"`origin/{target}`.\n\n"
         f"First run `git diff origin/{target}...HEAD` to see exactly what changed, "
         f"then explore the surrounding code as needed to understand impact.\n\n"
+    ]
+    if knowledge:
+        parts.append(knowledge)
+    parts.append(
         f"Produce a focused code review following the rubric below. "
         f"Output ONLY the review as GitLab-flavored markdown — it will be posted "
         f"verbatim as an MR comment. Do not include a preamble like 'Here is the review'.\n\n"
         f"--- REVIEW RUBRIC ---\n{rubric}\n"
     )
+    if overlay:
+        parts.append(f"\n--- REPO-SPECIFIC GUIDANCE ---\n{overlay}\n")
+    return "".join(parts)
 
 
 def run_claude_review(repo_dir: Path, prompt: str, config: dict) -> str:
@@ -262,9 +302,11 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
 
     head_sha = (mr.get("diff_refs") or {}).get("head_sha") or mr.get("sha")
     if state.get(key) == head_sha:
-        log(f"  {path_with_ns}!{iid}: already reviewed at {head_sha[:8]}, marking todo done")
-        if not dry_run:
-            gl.mark_todo_done(todo["id"])
+        # Already reviewed at this head. Leave the todo PENDING so that when the
+        # author pushes a fix (new head SHA), the next poll re-reviews. GitLab does
+        # not create a fresh todo on a plain push, so this persistent todo is our
+        # only signal — clearing it here would permanently stop re-review.
+        log(f"  {path_with_ns}!{iid}: already reviewed at {head_sha[:8]}, up to date")
         return
 
     log(f"  {path_with_ns}!{iid}: reviewing ({todo['action_name']}) @ {head_sha[:8]}")
@@ -276,14 +318,21 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
     checkout_mr(repo_dir, iid, mr["target_branch"])
 
     rubric = load_rubric()
-    prompt = build_prompt(mr, rubric)
+    knowledge = detect_repo_knowledge(repo_dir)
+    overlay = load_overlay(project)
+    if knowledge:
+        log("    repo knowledge: consulting in-repo CLAUDE.md / .agents/wiki")
+    prompt = build_prompt(mr, rubric, knowledge, overlay)
     log(f"    running claude review (timeout {config.get('claude_timeout_seconds', 600)}s)...")
     review = run_claude_review(repo_dir, prompt, config)
 
     gl.post_note(project_id, iid, review + FOOTER)
     log(f"    posted review ({len(review)} chars)")
 
-    gl.mark_todo_done(todo["id"])
+    # Record the reviewed head but DO NOT mark the todo done: keep it pending so a
+    # later push (new head SHA) re-triggers a review on the next poll. GitLab clears
+    # the todo automatically when the MR is merged/closed (and the not-open branch
+    # above is a fallback), so pending todos don't leak.
     state[key] = head_sha
     save_state(state)
 
