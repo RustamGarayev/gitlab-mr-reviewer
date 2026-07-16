@@ -45,25 +45,7 @@ even when nothing documents it.
 
 ## Output format
 
-Use this structure. Omit any section with no findings. Output only the review.
-
-```
-## Summary
-One or two sentences: what this MR does and your overall verdict
-(❌ blockers / ⚠️ changes needed / ✅ looks good).
-Counts: N blockers · M high · K suggestions
-
-## 🔴 Blockers (must fix before merge)
-- `path/to/file.py:42` — the problem, why it matters, and the fix.
-
-## 🟠 High (should fix)
-- `path/to/file.py:99` — the problem, why it matters, and the fix.
-
-## 🟡 Suggestions (medium & minor — optional)
-- `path/to/file.py:120` — non-blocking improvement.
-
-## ❓ Questions
-- Anything you need the author to clarify (incl. suspected dead/deprecated code).
-```
-
-If you find nothing of substance, say so plainly in the Summary and stop.
+The review harness defines the exact output format (a structured findings list) —
+you don't need to format sections yourself. Focus on WHAT to report and its
+severity; the harness turns blocker/high findings into inline comments on their
+lines and collects the rest into a summary.

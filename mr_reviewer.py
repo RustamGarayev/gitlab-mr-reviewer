@@ -239,6 +239,21 @@ def checkout_mr(repo_dir: Path, iid: int, target_branch: str) -> None:
 # --------------------------------------------------------------------------- #
 # Claude Code (headless review)
 # --------------------------------------------------------------------------- #
+JSON_CONTRACT = (
+    "\n--- OUTPUT CONTRACT (overrides any format in the rubric) ---\n"
+    "Output ONLY a single JSON object, no prose and no code fences, with exactly:\n"
+    '{"verdict": "❌ blockers | ⚠️ changes needed | ✅ looks good",\n'
+    ' "summary": "1-2 sentence overview",\n'
+    ' "findings": [{"severity": "blocker|high|medium|minor|question",\n'
+    '   "file": "path/from/repo/root or null if not tied to one line",\n'
+    '   "line": <new-version line number> or null,\n'
+    '   "body": "markdown: the problem, why it matters, and the fix"}]}\n'
+    "Give file+line for blocker/high findings that point at a specific changed "
+    "line (they become inline comments); use null for general findings. Keep the "
+    "same severity rules and exhaustiveness from the rubric. Emit valid JSON.\n"
+)
+
+
 def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") -> str:
     target = mr["target_branch"]
     parts = [
@@ -250,14 +265,11 @@ def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") 
     ]
     if knowledge:
         parts.append(knowledge)
-    parts.append(
-        f"Produce a focused code review following the rubric below. "
-        f"Output ONLY the review as GitLab-flavored markdown — it will be posted "
-        f"verbatim as an MR comment. Do not include a preamble like 'Here is the review'.\n\n"
-        f"--- REVIEW RUBRIC ---\n{rubric}\n"
-    )
+    parts.append(f"Produce a focused code review following the rubric below.\n\n"
+                 f"--- REVIEW RUBRIC ---\n{rubric}\n")
     if overlay:
         parts.append(f"\n--- REPO-SPECIFIC GUIDANCE ---\n{overlay}\n")
+    parts.append(JSON_CONTRACT)
     return "".join(parts)
 
 

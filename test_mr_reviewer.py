@@ -90,6 +90,16 @@ class TestBuildPrompt(unittest.TestCase):
         self.assertIn("--- REPO-SPECIFIC GUIDANCE ---", p)
         self.assertGreater(p.index("OVER_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
 
+    def test_emits_json_contract_after_rubric(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY", overlay="OVER")
+        self.assertIn('"findings"', p)
+        self.assertIn('"severity"', p)
+        self.assertIn('"verdict"', p)
+        # contract is the FINAL instruction (after rubric and overlay)
+        self.assertGreater(p.index('"findings"'), p.index("RUBRIC_BODY"))
+        self.assertGreater(p.index('"findings"'), p.index("OVER"))
+        self.assertNotIn("GitLab-flavored markdown", p)   # old instruction gone
+
 
 class _FakeGL:
     """Records post_note / mark_todo_done so we can assert todo lifecycle."""
