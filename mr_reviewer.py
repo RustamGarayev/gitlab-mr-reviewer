@@ -157,6 +157,15 @@ class GitLab:
             f"/projects/{project_id}/merge_requests/{iid}/notes", {"body": body}
         )
 
+    def post_discussion(self, project_id: int, iid: int, body: str, position: dict) -> dict:
+        return self.post(
+            f"/projects/{project_id}/merge_requests/{iid}/discussions",
+            {"body": body, "position": position},
+        )
+
+    def delete(self, path: str) -> None:
+        self._request("DELETE", path)
+
     def mark_todo_done(self, todo_id: int) -> None:
         self.post(f"/todos/{todo_id}/mark_as_done")
 
