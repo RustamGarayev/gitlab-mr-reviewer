@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -258,6 +259,24 @@ def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") 
     if overlay:
         parts.append(f"\n--- REPO-SPECIFIC GUIDANCE ---\n{overlay}\n")
     return "".join(parts)
+
+
+def parse_review(raw: str) -> dict | None:
+    """Parse claude's JSON review output; None if unparseable/invalid."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n", "", text)
+        text = re.sub(r"\n```$", "", text.strip())
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        obj = json.loads(text[start:end + 1])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict) or not isinstance(obj.get("findings"), list):
+        return None
+    return obj
 
 
 def run_claude_review(repo_dir: Path, prompt: str, config: dict) -> str:

@@ -172,5 +172,25 @@ class TestReReviewOnNewCommits(unittest.TestCase):
         self.assertEqual(gl.marked_done, [42])   # terminal -> todo cleaned up
 
 
+class TestParseReview(unittest.TestCase):
+    def test_clean_json(self):
+        raw = '{"verdict": "✅", "summary": "s", "findings": []}'
+        self.assertEqual(mr_reviewer.parse_review(raw)["verdict"], "✅")
+
+    def test_fenced_json(self):
+        raw = '```json\n{"summary": "s", "findings": [{"severity": "high"}]}\n```'
+        self.assertEqual(len(mr_reviewer.parse_review(raw)["findings"]), 1)
+
+    def test_prose_around_json(self):
+        raw = 'Here is the review:\n{"summary": "s", "findings": []}\nThanks!'
+        self.assertIsNotNone(mr_reviewer.parse_review(raw))
+
+    def test_malformed_returns_none(self):
+        self.assertIsNone(mr_reviewer.parse_review("not json at all"))
+
+    def test_missing_findings_returns_none(self):
+        self.assertIsNone(mr_reviewer.parse_review('{"summary": "s"}'))
+
+
 if __name__ == "__main__":
     unittest.main()
