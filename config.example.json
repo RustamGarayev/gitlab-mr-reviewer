@@ -12,5 +12,6 @@
     "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
   ],
   "claude_timeout_seconds": 600,
+  "inline_comments": true,
   "dry_run": false
 }
