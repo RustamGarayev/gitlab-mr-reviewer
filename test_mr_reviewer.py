@@ -91,5 +91,86 @@ class TestBuildPrompt(unittest.TestCase):
         self.assertGreater(p.index("OVER_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
 
 
+class _FakeGL:
+    """Records post_note / mark_todo_done so we can assert todo lifecycle."""
+    def __init__(self, head_sha, author="someone"):
+        self.head_sha = head_sha
+        self.author = author
+        self.posted = []
+        self.marked_done = []
+
+    def merge_request(self, project_id, iid):
+        return {"iid": iid,
+                "title": "Fix a bug",
+                "target_branch": "develop",
+                "author": {"username": self.author},
+                "diff_refs": {"head_sha": self.head_sha},
+                "sha": self.head_sha}
+
+    def post_note(self, project_id, iid, body):
+        self.posted.append(body)
+
+    def mark_todo_done(self, todo_id):
+        self.marked_done.append(todo_id)
+
+
+class TestReReviewOnNewCommits(unittest.TestCase):
+    """Re-review must fire when the author pushes a new head. That requires the
+    pending todo to SURVIVE a review of an open MR — clearing it removes the only
+    signal the poll loop has, and GitLab does not re-create it on a plain push.
+    Regression guard for that exact bug."""
+
+    CONFIG = {"gitlab_url": "https://gitlab.example", "skip_own_mrs": False}
+
+    def setUp(self):
+        # Stub the heavy I/O so process_todo's review path runs without git/claude/disk.
+        self._orig = {n: getattr(mr_reviewer, n) for n in
+                      ("ensure_repo", "checkout_mr", "run_claude_review", "save_state")}
+        mr_reviewer.ensure_repo = lambda *a, **k: Path("/nonexistent-repo")
+        mr_reviewer.checkout_mr = lambda *a, **k: None
+        mr_reviewer.run_claude_review = lambda *a, **k: "REVIEW BODY"
+        mr_reviewer.save_state = lambda state: None
+
+    def tearDown(self):
+        for name, fn in self._orig.items():
+            setattr(mr_reviewer, name, fn)
+
+    def _todo(self, state="opened"):
+        return {"id": 42,
+                "project": {"id": 55, "path_with_namespace": "grp/sub/repo"},
+                "target": {"iid": 9, "state": state},
+                "action_name": "review_requested"}
+
+    def _run(self, gl, state, todo_state="opened"):
+        mr_reviewer.process_todo(self._todo(todo_state), gl, self.CONFIG,
+                                 "me", state, "tok", False)
+
+    def test_first_review_keeps_todo_pending(self):
+        gl, state = _FakeGL("sha1"), {}
+        self._run(gl, state)
+        self.assertEqual(len(gl.posted), 1)      # reviewed once
+        self.assertEqual(gl.marked_done, [])     # todo NOT cleared -> can re-fire
+        self.assertEqual(state["55:9"], "sha1")  # head recorded
+
+    def test_same_head_skips_without_clearing_todo(self):
+        gl, state = _FakeGL("sha1"), {"55:9": "sha1"}
+        self._run(gl, state)
+        self.assertEqual(gl.posted, [])          # no duplicate review
+        self.assertEqual(gl.marked_done, [])     # still pending -> keeps watching
+
+    def test_new_head_triggers_re_review(self):
+        gl, state = _FakeGL("sha2"), {"55:9": "sha1"}   # author pushed a fix
+        self._run(gl, state)
+        self.assertEqual(len(gl.posted), 1)      # re-reviewed at the new head
+        self.assertEqual(state["55:9"], "sha2")  # head advanced
+        self.assertEqual(gl.marked_done, [])
+
+    def test_merged_mr_clears_todo(self):
+        gl, state = _FakeGL("sha1"), {}
+        self._run(gl, state, todo_state="merged")
+        self.assertEqual(gl.posted, [])          # not reviewed
+        self.assertEqual(gl.marked_done, [42])   # terminal -> todo cleaned up
+
+
 if __name__ == "__main__":
     unittest.main()

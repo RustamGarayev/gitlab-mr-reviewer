@@ -11,10 +11,15 @@ launchd (every 30 min)  →  mr_reviewer.py
    1. GET /todos?state=pending&type=MergeRequest      (one call covers assigned + mentioned)
    2. filter to your allowlisted repos + actions
    3. skip MRs already reviewed at the current head SHA (state/reviewed.json)
-   4. for each new MR:
+   4. for each new-or-updated MR:
         clone/fetch the branch  →  run `claude -p` with review_prompt.md
-        →  POST review as an MR comment  →  mark todo done
+        →  POST review as an MR comment  →  record the reviewed head SHA
 ```
+
+The todo stays **pending** until the MR merges/closes — GitLab doesn't raise a new
+todo on a plain push, so keeping it lets the next poll **re-review after the author
+pushes fixes** (the head SHA changed). Merged/closed MRs (and your own) get their
+todo marked done so they stop being polled.
 
 Why Todos? GitLab creates a pending **todo** whenever you're assigned, have a
 review requested, are @-mentioned, or directly addressed in a discussion. Polling

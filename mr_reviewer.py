@@ -302,9 +302,11 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
 
     head_sha = (mr.get("diff_refs") or {}).get("head_sha") or mr.get("sha")
     if state.get(key) == head_sha:
-        log(f"  {path_with_ns}!{iid}: already reviewed at {head_sha[:8]}, marking todo done")
-        if not dry_run:
-            gl.mark_todo_done(todo["id"])
+        # Already reviewed at this head. Leave the todo PENDING so that when the
+        # author pushes a fix (new head SHA), the next poll re-reviews. GitLab does
+        # not create a fresh todo on a plain push, so this persistent todo is our
+        # only signal — clearing it here would permanently stop re-review.
+        log(f"  {path_with_ns}!{iid}: already reviewed at {head_sha[:8]}, up to date")
         return
 
     log(f"  {path_with_ns}!{iid}: reviewing ({todo['action_name']}) @ {head_sha[:8]}")
@@ -327,7 +329,10 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
     gl.post_note(project_id, iid, review + FOOTER)
     log(f"    posted review ({len(review)} chars)")
 
-    gl.mark_todo_done(todo["id"])
+    # Record the reviewed head but DO NOT mark the todo done: keep it pending so a
+    # later push (new head SHA) re-triggers a review on the next poll. GitLab clears
+    # the todo automatically when the MR is merged/closed (and the not-open branch
+    # above is a fallback), so pending todos don't leak.
     state[key] = head_sha
     save_state(state)
 
