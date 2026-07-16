@@ -255,5 +255,56 @@ class TestFindingsLogic(unittest.TestCase):
         self.assertIn("why?", note)
 
 
+class _FakeGL2:
+    def __init__(self, fail_lines=()):
+        self.notes, self.discussions = [], []
+        self.fail_lines = set(fail_lines)   # new_line values that should raise
+
+    def post_note(self, pid, iid, body):
+        self.notes.append(body)
+
+    def post_discussion(self, pid, iid, body, position):
+        if position["new_line"] in self.fail_lines:
+            raise RuntimeError("400 line not in diff")
+        self.discussions.append((body, position))
+
+
+class TestPostReview(unittest.TestCase):
+    MR = {"diff_refs": {"base_sha": "b", "start_sha": "s", "head_sha": "h"}}
+    REVIEW = ('{"verdict": "⚠️", "summary": "ov", "findings": ['
+              '{"severity": "blocker", "file": "a.py", "line": 1, "body": "boom"},'
+              '{"severity": "high", "file": "b.py", "line": 2, "body": "risk"},'
+              '{"severity": "medium", "file": "c.py", "line": 3, "body": "nit"},'
+              '{"severity": "question", "file": null, "line": null, "body": "why?"}]}')
+
+    def test_inline_for_blocker_high_summary_for_rest(self):
+        gl = _FakeGL2()
+        mr_reviewer.post_review(gl, 1, 9, self.MR, self.REVIEW, {"inline_comments": True})
+        self.assertEqual(len(gl.discussions), 2)                 # blocker + high inline
+        self.assertEqual(len(gl.notes), 1)                       # one summary note
+        note = gl.notes[0]
+        self.assertIn("nit", note); self.assertIn("why?", note)  # suggestion + question in summary
+        self.assertNotIn("boom", note)                           # inline finding not in summary
+
+    def test_failed_inline_falls_back_to_summary(self):
+        gl = _FakeGL2(fail_lines=(2,))                           # the "high" line is rejected
+        mr_reviewer.post_review(gl, 1, 9, self.MR, self.REVIEW, {"inline_comments": True})
+        self.assertEqual(len(gl.discussions), 1)                 # only the blocker anchored
+        self.assertIn("risk", gl.notes[0])                       # the high folded into summary
+
+    def test_inline_disabled_posts_single_note(self):
+        gl = _FakeGL2()
+        mr_reviewer.post_review(gl, 1, 9, self.MR, self.REVIEW, {"inline_comments": False})
+        self.assertEqual(gl.discussions, [])
+        self.assertEqual(len(gl.notes), 1)
+        self.assertIn("boom", gl.notes[0])                       # everything in one note
+
+    def test_unparseable_posts_raw_single_note(self):
+        gl = _FakeGL2()
+        mr_reviewer.post_review(gl, 1, 9, self.MR, "not json", {"inline_comments": True})
+        self.assertEqual(gl.discussions, [])
+        self.assertEqual(gl.notes, ["not json" + mr_reviewer.FOOTER])
+
+
 if __name__ == "__main__":
     unittest.main()

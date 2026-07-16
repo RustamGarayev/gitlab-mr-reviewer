@@ -388,6 +388,32 @@ def render_single_note(parsed: dict) -> str:
     return "\n".join(out)
 
 
+def post_review(gl, project_id: int, iid: int, mr: dict, review: str, config: dict) -> None:
+    """Post the review: inline threads for blocker/high, a lean summary note for the rest."""
+    parsed = parse_review(review)
+    if parsed is None:
+        log("    review not structured JSON — posting raw as a single note")
+        gl.post_note(project_id, iid, review + FOOTER)
+        return
+    if not config.get("inline_comments", True):
+        gl.post_note(project_id, iid, render_single_note(parsed) + FOOTER)
+        return
+    diff_refs = mr.get("diff_refs") or {}
+    inline, summary_items = partition_findings(parsed["findings"])
+    posted, failed = [], []
+    for f in inline:
+        try:
+            gl.post_discussion(project_id, iid, inline_body(f),
+                               build_position(diff_refs, f["file"], f["line"]))
+            posted.append(f)
+        except Exception as exc:  # noqa: BLE001 — un-anchorable finding falls back to summary
+            log(f"    inline failed {f.get('file')}:{f.get('line')} ({exc}); moving to summary")
+            failed.append(f)
+    note = render_summary_note(parsed, summary_items + failed, len(posted))
+    gl.post_note(project_id, iid, note + FOOTER)
+    log(f"    posted {len(posted)} inline comment(s) + summary note")
+
+
 def run_claude_review(repo_dir: Path, prompt: str, config: dict) -> str:
     cmd = [config.get("claude_cmd", "claude"), "-p", prompt]
     cmd += config.get("claude_args", [])
@@ -463,8 +489,7 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
     log(f"    running claude review (timeout {config.get('claude_timeout_seconds', 600)}s)...")
     review = run_claude_review(repo_dir, prompt, config)
 
-    gl.post_note(project_id, iid, review + FOOTER)
-    log(f"    posted review ({len(review)} chars)")
+    post_review(gl, project_id, iid, mr, review, config)
 
     # Record the reviewed head but DO NOT mark the todo done: keep it pending so a
     # later push (new head SHA) re-triggers a review on the next poll. GitLab clears
