@@ -254,6 +254,21 @@ class TestFindingsLogic(unittest.TestCase):
         self.assertIn("boom", note)                      # everything present in one note
         self.assertIn("why?", note)
 
+    def test_miscased_severity_is_categorized(self):
+        # Model may emit "Blocker" (the rubric capitalizes names) — must not vanish.
+        f = {"severity": "Blocker", "file": "x.py", "line": 5, "body": "b"}
+        inline, _ = mr_reviewer.partition_findings([f])
+        self.assertEqual(len(inline), 1)                 # "Blocker" -> blocker -> inline
+        self.assertEqual(mr_reviewer.count_findings([f])["blocker"], 1)
+
+    def test_unknown_severity_not_dropped(self):
+        f = {"severity": "critical", "file": None, "line": None, "body": "novel"}
+        c = mr_reviewer.count_findings([f])
+        self.assertEqual(sum(c.values()), 1)             # counted, never lost
+        note = mr_reviewer.render_single_note(
+            {"verdict": "x", "summary": "s", "findings": [f]})
+        self.assertIn("novel", note)                     # and visible in the note
+
 
 class _FakeGL2:
     def __init__(self, fail_lines=()):

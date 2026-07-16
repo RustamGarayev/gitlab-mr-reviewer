@@ -164,9 +164,6 @@ class GitLab:
             {"body": body, "position": position},
         )
 
-    def delete(self, path: str) -> None:
-        self._request("DELETE", path)
-
     def mark_todo_done(self, todo_id: int) -> None:
         self.post(f"/todos/{todo_id}/mark_as_done")
 
@@ -297,11 +294,26 @@ SEVERITY_LABELS = {
 }
 
 
+def _category(f: dict) -> str:
+    """Normalize a finding's severity into exactly one of: blocker, high,
+    suggestion, question. Mis-cased (e.g. "Blocker"), unknown, or empty
+    severities fall back to 'suggestion' so a finding is never dropped or
+    rendered as an invisible clean review."""
+    s = (f.get("severity") or "").strip().lower()
+    if s in ("blocker", "high", "question"):
+        return s
+    return "suggestion"   # medium, minor, unknown, or empty
+
+
+def _category_group(findings: list, cat: str) -> list:
+    return [f for f in findings if _category(f) == cat]
+
+
 def partition_findings(findings: list) -> tuple[list, list]:
     """(inline, summary): inline = blocker/high with a concrete new-side line."""
     inline, summary = [], []
     for f in findings:
-        if f.get("severity") in ("blocker", "high") and f.get("file") and f.get("line"):
+        if _category(f) in ("blocker", "high") and f.get("file") and f.get("line"):
             inline.append(f)
         else:
             summary.append(f)
@@ -311,11 +323,8 @@ def partition_findings(findings: list) -> tuple[list, list]:
 def count_findings(findings: list) -> dict:
     c = {"blocker": 0, "high": 0, "suggestions": 0, "question": 0}
     for f in findings:
-        s = f.get("severity")
-        if s in ("medium", "minor"):
-            c["suggestions"] += 1
-        elif s in c:
-            c[s] += 1
+        cat = _category(f)
+        c["suggestions" if cat == "suggestion" else cat] += 1
     return c
 
 
@@ -331,7 +340,7 @@ def build_position(diff_refs: dict, file: str, line: int) -> dict:
 
 
 def inline_body(f: dict) -> str:
-    label = SEVERITY_LABELS.get(f.get("severity"), (f.get("severity") or "").title())
+    label = SEVERITY_LABELS.get(_category(f), (f.get("severity") or "").title())
     return f"{label} — {(f.get('body') or '').strip()}"
 
 
@@ -340,26 +349,22 @@ def _finding_bullet(f: dict) -> str:
     return f"- {loc}{(f.get('body') or '').strip()}"
 
 
-def _severity_group(findings: list, sev) -> list:
-    sevs = sev if isinstance(sev, tuple) else (sev,)
-    return [f for f in findings if f.get("severity") in sevs]
-
-
 def render_summary_note(parsed: dict, summary_findings: list, n_inline: int) -> str:
     out = ["## Summary",
            f"{parsed.get('verdict', '')} — {(parsed.get('summary') or '').strip()}",
            f"Counts: {counts_line(count_findings(parsed.get('findings', [])))}"]
     if n_inline:
         out.append(f"\n_{n_inline} blocker/high finding(s) posted inline on the diff._")
-    unanchored = _severity_group(summary_findings, ("blocker", "high"))
+    unanchored = (_category_group(summary_findings, "blocker")
+                  + _category_group(summary_findings, "high"))
     if unanchored:
         out.append("\n## 🔴 Blockers / 🟠 High — not anchored to a line")
         out += [_finding_bullet(f) for f in unanchored]
-    sugg = _severity_group(summary_findings, ("medium", "minor"))
+    sugg = _category_group(summary_findings, "suggestion")
     if sugg:
         out.append("\n## 🟡 Suggestions")
         out += [_finding_bullet(f) for f in sugg]
-    ques = _severity_group(summary_findings, "question")
+    ques = _category_group(summary_findings, "question")
     if ques:
         out.append("\n## ❓ Questions")
         out += [_finding_bullet(f) for f in ques]
@@ -371,17 +376,17 @@ def render_single_note(parsed: dict) -> str:
     out = ["## Summary",
            f"{parsed.get('verdict', '')} — {(parsed.get('summary') or '').strip()}",
            f"Counts: {counts_line(count_findings(findings))}"]
-    for sev, heading in (("blocker", "## 🔴 Blockers (must fix before merge)"),
+    for cat, heading in (("blocker", "## 🔴 Blockers (must fix before merge)"),
                          ("high", "## 🟠 High (should fix)")):
-        items = _severity_group(findings, sev)
+        items = _category_group(findings, cat)
         if items:
             out.append("\n" + heading)
             out += [_finding_bullet(f) for f in items]
-    sugg = _severity_group(findings, ("medium", "minor"))
+    sugg = _category_group(findings, "suggestion")
     if sugg:
         out.append("\n## 🟡 Suggestions")
         out += [_finding_bullet(f) for f in sugg]
-    ques = _severity_group(findings, "question")
+    ques = _category_group(findings, "question")
     if ques:
         out.append("\n## ❓ Questions")
         out += [_finding_bullet(f) for f in ques]
