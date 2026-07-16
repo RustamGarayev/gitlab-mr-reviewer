@@ -279,6 +279,103 @@ def parse_review(raw: str) -> dict | None:
     return obj
 
 
+SEVERITY_LABELS = {
+    "blocker": "🔴 **Blocker**", "high": "🟠 **High**",
+    "medium": "🟡 **Medium**", "minor": "🟡 **Minor**", "question": "❓ **Question**",
+}
+
+
+def partition_findings(findings: list) -> tuple[list, list]:
+    """(inline, summary): inline = blocker/high with a concrete new-side line."""
+    inline, summary = [], []
+    for f in findings:
+        if f.get("severity") in ("blocker", "high") and f.get("file") and f.get("line"):
+            inline.append(f)
+        else:
+            summary.append(f)
+    return inline, summary
+
+
+def count_findings(findings: list) -> dict:
+    c = {"blocker": 0, "high": 0, "suggestions": 0, "question": 0}
+    for f in findings:
+        s = f.get("severity")
+        if s in ("medium", "minor"):
+            c["suggestions"] += 1
+        elif s in c:
+            c[s] += 1
+    return c
+
+
+def counts_line(c: dict) -> str:
+    return (f"{c['blocker']} blockers · {c['high']} high · "
+            f"{c['suggestions']} suggestions · {c['question']} questions")
+
+
+def build_position(diff_refs: dict, file: str, line: int) -> dict:
+    return {"base_sha": diff_refs["base_sha"], "start_sha": diff_refs["start_sha"],
+            "head_sha": diff_refs["head_sha"], "position_type": "text",
+            "new_path": file, "new_line": line}
+
+
+def inline_body(f: dict) -> str:
+    label = SEVERITY_LABELS.get(f.get("severity"), (f.get("severity") or "").title())
+    return f"{label} — {(f.get('body') or '').strip()}"
+
+
+def _finding_bullet(f: dict) -> str:
+    loc = f"`{f['file']}:{f['line']}` — " if f.get("file") and f.get("line") else ""
+    return f"- {loc}{(f.get('body') or '').strip()}"
+
+
+def _severity_group(findings: list, sev) -> list:
+    sevs = sev if isinstance(sev, tuple) else (sev,)
+    return [f for f in findings if f.get("severity") in sevs]
+
+
+def render_summary_note(parsed: dict, summary_findings: list, n_inline: int) -> str:
+    out = ["## Summary",
+           f"{parsed.get('verdict', '')} — {(parsed.get('summary') or '').strip()}",
+           f"Counts: {counts_line(count_findings(parsed.get('findings', [])))}"]
+    if n_inline:
+        out.append(f"\n_{n_inline} blocker/high finding(s) posted inline on the diff._")
+    unanchored = _severity_group(summary_findings, ("blocker", "high"))
+    if unanchored:
+        out.append("\n## 🔴 Blockers / 🟠 High — not anchored to a line")
+        out += [_finding_bullet(f) for f in unanchored]
+    sugg = _severity_group(summary_findings, ("medium", "minor"))
+    if sugg:
+        out.append("\n## 🟡 Suggestions")
+        out += [_finding_bullet(f) for f in sugg]
+    ques = _severity_group(summary_findings, "question")
+    if ques:
+        out.append("\n## ❓ Questions")
+        out += [_finding_bullet(f) for f in ques]
+    return "\n".join(out)
+
+
+def render_single_note(parsed: dict) -> str:
+    findings = parsed.get("findings", [])
+    out = ["## Summary",
+           f"{parsed.get('verdict', '')} — {(parsed.get('summary') or '').strip()}",
+           f"Counts: {counts_line(count_findings(findings))}"]
+    for sev, heading in (("blocker", "## 🔴 Blockers (must fix before merge)"),
+                         ("high", "## 🟠 High (should fix)")):
+        items = _severity_group(findings, sev)
+        if items:
+            out.append("\n" + heading)
+            out += [_finding_bullet(f) for f in items]
+    sugg = _severity_group(findings, ("medium", "minor"))
+    if sugg:
+        out.append("\n## 🟡 Suggestions")
+        out += [_finding_bullet(f) for f in sugg]
+    ques = _severity_group(findings, "question")
+    if ques:
+        out.append("\n## ❓ Questions")
+        out += [_finding_bullet(f) for f in ques]
+    return "\n".join(out)
+
+
 def run_claude_review(repo_dir: Path, prompt: str, config: dict) -> str:
     cmd = [config.get("claude_cmd", "claude"), "-p", prompt]
     cmd += config.get("claude_args", [])

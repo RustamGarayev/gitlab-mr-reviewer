@@ -192,5 +192,58 @@ class TestParseReview(unittest.TestCase):
         self.assertIsNone(mr_reviewer.parse_review('{"summary": "s"}'))
 
 
+class TestFindingsLogic(unittest.TestCase):
+    FINDINGS = [
+        {"severity": "blocker", "file": "a.py", "line": 1, "body": "boom"},
+        {"severity": "high", "file": "b.py", "line": 2, "body": "risk"},
+        {"severity": "high", "file": None, "line": None, "body": "general risk"},
+        {"severity": "medium", "file": "c.py", "line": 3, "body": "nit"},
+        {"severity": "minor", "file": None, "line": None, "body": "tiny"},
+        {"severity": "question", "file": None, "line": None, "body": "why?"},
+    ]
+
+    def test_partition(self):
+        inline, summary = mr_reviewer.partition_findings(self.FINDINGS)
+        self.assertEqual([f["file"] for f in inline], ["a.py", "b.py"])   # blk/high w/ line
+        self.assertEqual(len(summary), 4)                                 # the rest
+
+    def test_counts(self):
+        c = mr_reviewer.count_findings(self.FINDINGS)
+        self.assertEqual((c["blocker"], c["high"], c["suggestions"], c["question"]), (1, 2, 2, 1))
+
+    def test_counts_line(self):
+        line = mr_reviewer.counts_line(mr_reviewer.count_findings(self.FINDINGS))
+        self.assertEqual(line, "1 blockers · 2 high · 2 suggestions · 1 questions")
+
+    def test_build_position(self):
+        dr = {"base_sha": "b", "start_sha": "s", "head_sha": "h"}
+        p = mr_reviewer.build_position(dr, "a.py", 42)
+        self.assertEqual(p, {"base_sha": "b", "start_sha": "s", "head_sha": "h",
+                             "position_type": "text", "new_path": "a.py", "new_line": 42})
+
+    def test_inline_body_has_severity_prefix(self):
+        b = mr_reviewer.inline_body({"severity": "high", "body": "risk"})
+        self.assertTrue(b.startswith("🟠 **High**"))
+        self.assertIn("risk", b)
+
+    def test_summary_note_has_counts_and_sections(self):
+        _, summary = mr_reviewer.partition_findings(self.FINDINGS)
+        note = mr_reviewer.render_summary_note(
+            {"verdict": "⚠️ changes needed", "summary": "ov", "findings": self.FINDINGS}, summary, 2)
+        self.assertIn("2 suggestions", note)
+        self.assertIn("posted inline", note)
+        self.assertIn("## 🟡 Suggestions", note)
+        self.assertIn("## ❓ Questions", note)
+        self.assertIn("not anchored", note.lower())      # the null-line high
+        self.assertNotIn("boom", note)                   # inline blocker not in summary
+
+    def test_single_note_lists_all(self):
+        note = mr_reviewer.render_single_note(
+            {"verdict": "❌", "summary": "ov", "findings": self.FINDINGS})
+        self.assertIn("## 🔴 Blockers", note)
+        self.assertIn("boom", note)                      # everything present in one note
+        self.assertIn("why?", note)
+
+
 if __name__ == "__main__":
     unittest.main()
