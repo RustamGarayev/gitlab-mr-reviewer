@@ -82,6 +82,11 @@ repo, the agent auto-loads that repo's root `CLAUDE.md`, and if the repo has an
 `.agents/wiki/index.md` it's told to consult it (deprecations, gotchas, domain
 rules). No config needed.
 
+**Inline comments** — by default the agent posts each Blocker/High finding as an
+inline discussion thread on its exact diff line, and a lean summary note (verdict,
+counts, suggestions, questions) for the rest. Set `"inline_comments": false` in
+`config.json` to get a single summary note instead.
+
 To restrict which actions trigger a review, edit `review_actions` in `config.json`.
 
 To change how often it runs, edit `StartInterval` (seconds) in the plist.

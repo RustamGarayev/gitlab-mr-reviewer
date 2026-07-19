@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -157,6 +158,12 @@ class GitLab:
             f"/projects/{project_id}/merge_requests/{iid}/notes", {"body": body}
         )
 
+    def post_discussion(self, project_id: int, iid: int, body: str, position: dict) -> dict:
+        return self.post(
+            f"/projects/{project_id}/merge_requests/{iid}/discussions",
+            {"body": body, "position": position},
+        )
+
     def mark_todo_done(self, todo_id: int) -> None:
         self.post(f"/todos/{todo_id}/mark_as_done")
 
@@ -229,6 +236,21 @@ def checkout_mr(repo_dir: Path, iid: int, target_branch: str) -> None:
 # --------------------------------------------------------------------------- #
 # Claude Code (headless review)
 # --------------------------------------------------------------------------- #
+JSON_CONTRACT = (
+    "\n--- OUTPUT CONTRACT (overrides any format in the rubric) ---\n"
+    "Output ONLY a single JSON object, no prose and no code fences, with exactly:\n"
+    '{"verdict": "❌ blockers | ⚠️ changes needed | ✅ looks good",\n'
+    ' "summary": "1-2 sentence overview",\n'
+    ' "findings": [{"severity": "blocker|high|medium|minor|question",\n'
+    '   "file": "path/from/repo/root or null if not tied to one line",\n'
+    '   "line": <new-version line number> or null,\n'
+    '   "body": "markdown: the problem, why it matters, and the fix"}]}\n'
+    "Give file+line for blocker/high findings that point at a specific changed "
+    "line (they become inline comments); use null for general findings. Keep the "
+    "same severity rules and exhaustiveness from the rubric. Emit valid JSON.\n"
+)
+
+
 def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") -> str:
     target = mr["target_branch"]
     parts = [
@@ -240,15 +262,161 @@ def build_prompt(mr: dict, rubric: str, knowledge: str = "", overlay: str = "") 
     ]
     if knowledge:
         parts.append(knowledge)
-    parts.append(
-        f"Produce a focused code review following the rubric below. "
-        f"Output ONLY the review as GitLab-flavored markdown — it will be posted "
-        f"verbatim as an MR comment. Do not include a preamble like 'Here is the review'.\n\n"
-        f"--- REVIEW RUBRIC ---\n{rubric}\n"
-    )
+    parts.append(f"Produce a focused code review following the rubric below.\n\n"
+                 f"--- REVIEW RUBRIC ---\n{rubric}\n")
     if overlay:
         parts.append(f"\n--- REPO-SPECIFIC GUIDANCE ---\n{overlay}\n")
+    parts.append(JSON_CONTRACT)
     return "".join(parts)
+
+
+def parse_review(raw: str) -> dict | None:
+    """Parse claude's JSON review output; None if unparseable/invalid."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n", "", text)
+        text = re.sub(r"\n```$", "", text.strip())
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        obj = json.loads(text[start:end + 1])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict) or not isinstance(obj.get("findings"), list):
+        return None
+    return obj
+
+
+SEVERITY_LABELS = {
+    "blocker": "🔴 **Blocker**", "high": "🟠 **High**",
+    "medium": "🟡 **Medium**", "minor": "🟡 **Minor**", "question": "❓ **Question**",
+}
+
+
+def _category(f: dict) -> str:
+    """Normalize a finding's severity into exactly one of: blocker, high,
+    suggestion, question. Mis-cased (e.g. "Blocker"), unknown, or empty
+    severities fall back to 'suggestion' so a finding is never dropped or
+    rendered as an invisible clean review."""
+    s = (f.get("severity") or "").strip().lower()
+    if s in ("blocker", "high", "question"):
+        return s
+    return "suggestion"   # medium, minor, unknown, or empty
+
+
+def _category_group(findings: list, cat: str) -> list:
+    return [f for f in findings if _category(f) == cat]
+
+
+def partition_findings(findings: list) -> tuple[list, list]:
+    """(inline, summary): inline = blocker/high with a concrete new-side line."""
+    inline, summary = [], []
+    for f in findings:
+        if _category(f) in ("blocker", "high") and f.get("file") and f.get("line"):
+            inline.append(f)
+        else:
+            summary.append(f)
+    return inline, summary
+
+
+def count_findings(findings: list) -> dict:
+    c = {"blocker": 0, "high": 0, "suggestions": 0, "question": 0}
+    for f in findings:
+        cat = _category(f)
+        c["suggestions" if cat == "suggestion" else cat] += 1
+    return c
+
+
+def counts_line(c: dict) -> str:
+    return (f"{c['blocker']} blockers · {c['high']} high · "
+            f"{c['suggestions']} suggestions · {c['question']} questions")
+
+
+def build_position(diff_refs: dict, file: str, line: int) -> dict:
+    return {"base_sha": diff_refs["base_sha"], "start_sha": diff_refs["start_sha"],
+            "head_sha": diff_refs["head_sha"], "position_type": "text",
+            "new_path": file, "new_line": line}
+
+
+def inline_body(f: dict) -> str:
+    label = SEVERITY_LABELS.get(_category(f), (f.get("severity") or "").title())
+    return f"{label} — {(f.get('body') or '').strip()}"
+
+
+def _finding_bullet(f: dict) -> str:
+    loc = f"`{f['file']}:{f['line']}` — " if f.get("file") and f.get("line") else ""
+    return f"- {loc}{(f.get('body') or '').strip()}"
+
+
+def render_summary_note(parsed: dict, summary_findings: list, n_inline: int) -> str:
+    out = ["## Summary",
+           f"{parsed.get('verdict', '')} — {(parsed.get('summary') or '').strip()}",
+           f"Counts: {counts_line(count_findings(parsed.get('findings', [])))}"]
+    if n_inline:
+        out.append(f"\n_{n_inline} blocker/high finding(s) posted inline on the diff._")
+    unanchored = (_category_group(summary_findings, "blocker")
+                  + _category_group(summary_findings, "high"))
+    if unanchored:
+        out.append("\n## 🔴 Blockers / 🟠 High — not anchored to a line")
+        out += [_finding_bullet(f) for f in unanchored]
+    sugg = _category_group(summary_findings, "suggestion")
+    if sugg:
+        out.append("\n## 🟡 Suggestions")
+        out += [_finding_bullet(f) for f in sugg]
+    ques = _category_group(summary_findings, "question")
+    if ques:
+        out.append("\n## ❓ Questions")
+        out += [_finding_bullet(f) for f in ques]
+    return "\n".join(out)
+
+
+def render_single_note(parsed: dict) -> str:
+    findings = parsed.get("findings", [])
+    out = ["## Summary",
+           f"{parsed.get('verdict', '')} — {(parsed.get('summary') or '').strip()}",
+           f"Counts: {counts_line(count_findings(findings))}"]
+    for cat, heading in (("blocker", "## 🔴 Blockers (must fix before merge)"),
+                         ("high", "## 🟠 High (should fix)")):
+        items = _category_group(findings, cat)
+        if items:
+            out.append("\n" + heading)
+            out += [_finding_bullet(f) for f in items]
+    sugg = _category_group(findings, "suggestion")
+    if sugg:
+        out.append("\n## 🟡 Suggestions")
+        out += [_finding_bullet(f) for f in sugg]
+    ques = _category_group(findings, "question")
+    if ques:
+        out.append("\n## ❓ Questions")
+        out += [_finding_bullet(f) for f in ques]
+    return "\n".join(out)
+
+
+def post_review(gl, project_id: int, iid: int, mr: dict, review: str, config: dict) -> None:
+    """Post the review: inline threads for blocker/high, a lean summary note for the rest."""
+    parsed = parse_review(review)
+    if parsed is None:
+        log("    review not structured JSON — posting raw as a single note")
+        gl.post_note(project_id, iid, review + FOOTER)
+        return
+    if not config.get("inline_comments", True):
+        gl.post_note(project_id, iid, render_single_note(parsed) + FOOTER)
+        return
+    diff_refs = mr.get("diff_refs") or {}
+    inline, summary_items = partition_findings(parsed["findings"])
+    posted, failed = [], []
+    for f in inline:
+        try:
+            gl.post_discussion(project_id, iid, inline_body(f),
+                               build_position(diff_refs, f["file"], f["line"]))
+            posted.append(f)
+        except Exception as exc:  # noqa: BLE001 — un-anchorable finding falls back to summary
+            log(f"    inline failed {f.get('file')}:{f.get('line')} ({exc}); moving to summary")
+            failed.append(f)
+    note = render_summary_note(parsed, summary_items + failed, len(posted))
+    gl.post_note(project_id, iid, note + FOOTER)
+    log(f"    posted {len(posted)} inline comment(s) + summary note")
 
 
 def run_claude_review(repo_dir: Path, prompt: str, config: dict) -> str:
@@ -326,8 +494,7 @@ def process_todo(todo: dict, gl: GitLab, config: dict, me: str, state: dict,
     log(f"    running claude review (timeout {config.get('claude_timeout_seconds', 600)}s)...")
     review = run_claude_review(repo_dir, prompt, config)
 
-    gl.post_note(project_id, iid, review + FOOTER)
-    log(f"    posted review ({len(review)} chars)")
+    post_review(gl, project_id, iid, mr, review, config)
 
     # Record the reviewed head but DO NOT mark the todo done: keep it pending so a
     # later push (new head SHA) re-triggers a review on the next poll. GitLab clears

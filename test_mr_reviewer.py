@@ -90,6 +90,16 @@ class TestBuildPrompt(unittest.TestCase):
         self.assertIn("--- REPO-SPECIFIC GUIDANCE ---", p)
         self.assertGreater(p.index("OVER_BLOCK"), p.index("--- REVIEW RUBRIC ---"))
 
+    def test_emits_json_contract_after_rubric(self):
+        p = mr_reviewer.build_prompt(self.MR, "RUBRIC_BODY", overlay="OVER")
+        self.assertIn('"findings"', p)
+        self.assertIn('"severity"', p)
+        self.assertIn('"verdict"', p)
+        # contract is the FINAL instruction (after rubric and overlay)
+        self.assertGreater(p.index('"findings"'), p.index("RUBRIC_BODY"))
+        self.assertGreater(p.index('"findings"'), p.index("OVER"))
+        self.assertNotIn("GitLab-flavored markdown", p)   # old instruction gone
+
 
 class _FakeGL:
     """Records post_note / mark_todo_done so we can assert todo lifecycle."""
@@ -170,6 +180,145 @@ class TestReReviewOnNewCommits(unittest.TestCase):
         self._run(gl, state, todo_state="merged")
         self.assertEqual(gl.posted, [])          # not reviewed
         self.assertEqual(gl.marked_done, [42])   # terminal -> todo cleaned up
+
+
+class TestParseReview(unittest.TestCase):
+    def test_clean_json(self):
+        raw = '{"verdict": "✅", "summary": "s", "findings": []}'
+        self.assertEqual(mr_reviewer.parse_review(raw)["verdict"], "✅")
+
+    def test_fenced_json(self):
+        raw = '```json\n{"summary": "s", "findings": [{"severity": "high"}]}\n```'
+        self.assertEqual(len(mr_reviewer.parse_review(raw)["findings"]), 1)
+
+    def test_prose_around_json(self):
+        raw = 'Here is the review:\n{"summary": "s", "findings": []}\nThanks!'
+        self.assertIsNotNone(mr_reviewer.parse_review(raw))
+
+    def test_malformed_returns_none(self):
+        self.assertIsNone(mr_reviewer.parse_review("not json at all"))
+
+    def test_missing_findings_returns_none(self):
+        self.assertIsNone(mr_reviewer.parse_review('{"summary": "s"}'))
+
+
+class TestFindingsLogic(unittest.TestCase):
+    FINDINGS = [
+        {"severity": "blocker", "file": "a.py", "line": 1, "body": "boom"},
+        {"severity": "high", "file": "b.py", "line": 2, "body": "risk"},
+        {"severity": "high", "file": None, "line": None, "body": "general risk"},
+        {"severity": "medium", "file": "c.py", "line": 3, "body": "nit"},
+        {"severity": "minor", "file": None, "line": None, "body": "tiny"},
+        {"severity": "question", "file": None, "line": None, "body": "why?"},
+    ]
+
+    def test_partition(self):
+        inline, summary = mr_reviewer.partition_findings(self.FINDINGS)
+        self.assertEqual([f["file"] for f in inline], ["a.py", "b.py"])   # blk/high w/ line
+        self.assertEqual(len(summary), 4)                                 # the rest
+
+    def test_counts(self):
+        c = mr_reviewer.count_findings(self.FINDINGS)
+        self.assertEqual((c["blocker"], c["high"], c["suggestions"], c["question"]), (1, 2, 2, 1))
+
+    def test_counts_line(self):
+        line = mr_reviewer.counts_line(mr_reviewer.count_findings(self.FINDINGS))
+        self.assertEqual(line, "1 blockers · 2 high · 2 suggestions · 1 questions")
+
+    def test_build_position(self):
+        dr = {"base_sha": "b", "start_sha": "s", "head_sha": "h"}
+        p = mr_reviewer.build_position(dr, "a.py", 42)
+        self.assertEqual(p, {"base_sha": "b", "start_sha": "s", "head_sha": "h",
+                             "position_type": "text", "new_path": "a.py", "new_line": 42})
+
+    def test_inline_body_has_severity_prefix(self):
+        b = mr_reviewer.inline_body({"severity": "high", "body": "risk"})
+        self.assertTrue(b.startswith("🟠 **High**"))
+        self.assertIn("risk", b)
+
+    def test_summary_note_has_counts_and_sections(self):
+        _, summary = mr_reviewer.partition_findings(self.FINDINGS)
+        note = mr_reviewer.render_summary_note(
+            {"verdict": "⚠️ changes needed", "summary": "ov", "findings": self.FINDINGS}, summary, 2)
+        self.assertIn("2 suggestions", note)
+        self.assertIn("posted inline", note)
+        self.assertIn("## 🟡 Suggestions", note)
+        self.assertIn("## ❓ Questions", note)
+        self.assertIn("not anchored", note.lower())      # the null-line high
+        self.assertNotIn("boom", note)                   # inline blocker not in summary
+
+    def test_single_note_lists_all(self):
+        note = mr_reviewer.render_single_note(
+            {"verdict": "❌", "summary": "ov", "findings": self.FINDINGS})
+        self.assertIn("## 🔴 Blockers", note)
+        self.assertIn("boom", note)                      # everything present in one note
+        self.assertIn("why?", note)
+
+    def test_miscased_severity_is_categorized(self):
+        # Model may emit "Blocker" (the rubric capitalizes names) — must not vanish.
+        f = {"severity": "Blocker", "file": "x.py", "line": 5, "body": "b"}
+        inline, _ = mr_reviewer.partition_findings([f])
+        self.assertEqual(len(inline), 1)                 # "Blocker" -> blocker -> inline
+        self.assertEqual(mr_reviewer.count_findings([f])["blocker"], 1)
+
+    def test_unknown_severity_not_dropped(self):
+        f = {"severity": "critical", "file": None, "line": None, "body": "novel"}
+        c = mr_reviewer.count_findings([f])
+        self.assertEqual(sum(c.values()), 1)             # counted, never lost
+        note = mr_reviewer.render_single_note(
+            {"verdict": "x", "summary": "s", "findings": [f]})
+        self.assertIn("novel", note)                     # and visible in the note
+
+
+class _FakeGL2:
+    def __init__(self, fail_lines=()):
+        self.notes, self.discussions = [], []
+        self.fail_lines = set(fail_lines)   # new_line values that should raise
+
+    def post_note(self, pid, iid, body):
+        self.notes.append(body)
+
+    def post_discussion(self, pid, iid, body, position):
+        if position["new_line"] in self.fail_lines:
+            raise RuntimeError("400 line not in diff")
+        self.discussions.append((body, position))
+
+
+class TestPostReview(unittest.TestCase):
+    MR = {"diff_refs": {"base_sha": "b", "start_sha": "s", "head_sha": "h"}}
+    REVIEW = ('{"verdict": "⚠️", "summary": "ov", "findings": ['
+              '{"severity": "blocker", "file": "a.py", "line": 1, "body": "boom"},'
+              '{"severity": "high", "file": "b.py", "line": 2, "body": "risk"},'
+              '{"severity": "medium", "file": "c.py", "line": 3, "body": "nit"},'
+              '{"severity": "question", "file": null, "line": null, "body": "why?"}]}')
+
+    def test_inline_for_blocker_high_summary_for_rest(self):
+        gl = _FakeGL2()
+        mr_reviewer.post_review(gl, 1, 9, self.MR, self.REVIEW, {"inline_comments": True})
+        self.assertEqual(len(gl.discussions), 2)                 # blocker + high inline
+        self.assertEqual(len(gl.notes), 1)                       # one summary note
+        note = gl.notes[0]
+        self.assertIn("nit", note); self.assertIn("why?", note)  # suggestion + question in summary
+        self.assertNotIn("boom", note)                           # inline finding not in summary
+
+    def test_failed_inline_falls_back_to_summary(self):
+        gl = _FakeGL2(fail_lines=(2,))                           # the "high" line is rejected
+        mr_reviewer.post_review(gl, 1, 9, self.MR, self.REVIEW, {"inline_comments": True})
+        self.assertEqual(len(gl.discussions), 1)                 # only the blocker anchored
+        self.assertIn("risk", gl.notes[0])                       # the high folded into summary
+
+    def test_inline_disabled_posts_single_note(self):
+        gl = _FakeGL2()
+        mr_reviewer.post_review(gl, 1, 9, self.MR, self.REVIEW, {"inline_comments": False})
+        self.assertEqual(gl.discussions, [])
+        self.assertEqual(len(gl.notes), 1)
+        self.assertIn("boom", gl.notes[0])                       # everything in one note
+
+    def test_unparseable_posts_raw_single_note(self):
+        gl = _FakeGL2()
+        mr_reviewer.post_review(gl, 1, 9, self.MR, "not json", {"inline_comments": True})
+        self.assertEqual(gl.discussions, [])
+        self.assertEqual(gl.notes, ["not json" + mr_reviewer.FOOTER])
 
 
 if __name__ == "__main__":
